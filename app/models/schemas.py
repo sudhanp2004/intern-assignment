@@ -24,6 +24,9 @@ class ExtractedClaimData(BaseModel):
     is_medically_necessary: bool = Field(description="True if the tests/medicines are standard protocol for the diagnosis")
     medical_necessity_reasoning: str = Field(description="Brief explanation of the medical necessity decision")
 
+    requires_pre_auth: bool = False
+    missing_pre_auth: bool = False
+
 # ---------------------------------------------------------
 # 2. API Input Schema
 # (What the frontend/Postman sends to our FastAPI route)
@@ -47,3 +50,5 @@ class AdjudicationResponse(BaseModel):
     confidence_score: float
     notes: str
     next_steps: str
+    cashless_approved: bool = False
+    network_discount: float = 0.0
