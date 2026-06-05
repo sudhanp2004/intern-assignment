@@ -1,8 +1,8 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.api import auth_routes
 
-from app.core.database import connect_to_mongo, close_mongo_connection
 from app.core.rag import rag_engine
 from app.api import claims
 
@@ -13,11 +13,9 @@ async def lifespan(app: FastAPI):
     This guarantees our DB and AI memory are ready before the first request arrives.
     """
     # --- Startup ---
-    await connect_to_mongo()
     rag_engine.initialize()
     yield
     # --- Shutdown ---
-    await close_mongo_connection()
 
 # Initialize the FastAPI application
 app = FastAPI(
@@ -39,6 +37,8 @@ app.add_middleware(
 
 # Register our API routes
 app.include_router(claims.router, prefix="/api")
+
+app.include_router(auth_routes.router, prefix="/api")
 
 @app.get("/")
 async def health_check():
