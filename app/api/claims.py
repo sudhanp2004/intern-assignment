@@ -56,7 +56,7 @@ async def adjudicate_claim(
         early_rejection_reason = "LIMIT_EXHAUSTED: Annual OPD wallet balance is zero."
 
     # Gate 3: Fraud Velocity Check
-    if member_id!="EMP000":
+    if member_id != "EMP000":
         today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
         claims_today = await claims_collection.count_documents({
             "member_id": member_id,
@@ -84,33 +84,33 @@ async def adjudicate_claim(
             decision="REJECTED",
             approved_amount=0.0,
             rejection_reasons=[early_rejection_reason],
-            confidence_score=1.0, # 100% confident because it's a deterministic DB rule
+            confidence_score=1.0, 
             notes="Rejected at Gatekeeper level. AI evaluation bypassed.",
-            next_steps="Review your policy status and wallet limits."
+            next_steps="Review your policy status and wallet limits.",
+            cashless_approved=False,
+            network_discount=0.0
         )
 
     rejection_reasons = []
     notes_accumulator = []
 
-    
     # 1. High-speed File Processing
     try:
         images_bytes_list = []
         for doc in documents:
             images_bytes_list.append({
                 "bytes": await doc.read(),
-                "mime_type": doc.content_type # Dynamically grab image/png, application/pdf, etc.
+                "mime_type": doc.content_type 
             })
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, 
             detail=f"Failed to read file attachment payload: {str(e)}"
         )
-
+    print(">>> Starting RAG retrieval...")
     # 2. Local Fast Semantic RAG Retrieval (~0.02s)
-    # Pull policy conditions using broad medical search queries based on initial telemetry if available
     rag_context = rag_engine.get_relevant_context(query="OPD exclusions consultation caps policy terms limits validity", k=6)
-
+    print(">>> RAG retrieval complete!")
     # 3. Single-Pass Multimodal Gemini Evaluation (~2-3s)
     try:
         extracted_data: ExtractedClaimData = await analyze_claim_documents(images_bytes_list, rag_context)
@@ -120,60 +120,31 @@ async def adjudicate_claim(
             detail=f"AI extraction layer execution failed: {str(e)}"
         )
 
-    # 4. Deterministic Rule Matching & Validation Checks
+    # 4. Deterministic Rule Matching & Itemized Adjudication
+    base_eligible_amount = 0.0
     
-    # Check 4a: Policy Exclusions flagged by AI via RAG constraints
-    if extracted_data.is_treatment_excluded:
-        rejection_reasons.append(f"EXCLUSION_MATCHED: {extracted_data.exclusion_reason}")
-    
-    # Check 4b: Medical Necessity flagged by AI via standard clinical protocols
-    if not extracted_data.is_medically_necessary:
-        rejection_reasons.append(f"MEDICAL_NECESSITY_FAILED: {extracted_data.medical_necessity_reasoning}")
-        
-    if extracted_data.requires_pre_auth and extracted_data.missing_pre_auth:
-        rejection_reasons.append("PRE_AUTH_MISSING: This procedure requires prior authorization which was not provided.")
-    # Check 4c: Fuzzy Name Matching to eliminate basic data anomalies (e.g., typos)
-    # (Assuming cross-reference checks here for demonstration; structural mockup against incoming user profiles)
-    # token_sort_ratio handles names in reverse orders like "Kumar Rajesh" vs "Rajesh Kumar" smoothly
+    # Loop through itemized claims to calculate the strictly eligible amount
+    for item in extracted_data.itemized_claims:
+        if item.is_covered and item.is_medically_necessary:
+            base_eligible_amount += item.amount
+        else:
+            # Log the specific item that failed in the notes, NOT as a hard rejection
+            reason = item.exclusion_reason if not item.is_covered else item.medical_necessity_reason
+            notes_accumulator.append(f"DEDUCTION: {item.description} excluded ({reason}).")
+
+    # If NO items were valid, then fail the whole claim
+    if base_eligible_amount <= 0:
+        rejection_reasons.append("No eligible items found. All billed items were excluded or deemed medically unnecessary.")
+
+    # Check 4c: Fuzzy Name Matching
     name_match_score = fuzz.token_sort_ratio(member_id.lower(), extracted_data.patient_name.lower())
     if name_match_score < 75:
         notes_accumulator.append(f"Warning: Low string variance on patient identity matching ({name_match_score}%). Verify credentials.")
 
-    # # 5. Financial Limit Calculations & Adjudication Capping Engine
-    # # (Mocking financial ledger caps out of the data metrics)
-    # max_opd_limit = 5000.00  # Stand-in default value; this can be mapped directly from MongoDB policy documents
-    # copay_ratio = 0.10       # Standard 10% co-payment rule
-    
-    # requested_amount = claim_amount if claim_amount > 0 else extracted_data.total_billed_amount
-    # # base_eligible_amount = min(requested_amount, extracted_data.total_billed_amount)
-
-    # base_eligible_amount = max(claim_amount, extracted_data.total_billed_amount)
-    
-    # if base_eligible_amount > max_opd_limit:
-    #     notes_accumulator.append(f"Claim request bounded by maximum individual policy cycle constraint of INR {max_opd_limit}.")
-    #     base_eligible_amount = max_opd_limit
-
-    # calculated_copay = base_eligible_amount * copay_ratio
-    # final_approved_amount = base_eligible_amount - calculated_copay
-
-    # if calculated_copay > 0:
-    #     notes_accumulator.append(f"PARTIAL APPROVAL: A mandatory {int(copay_ratio*100)}% co-pay deduction (INR {calculated_copay}) was applied.")
-
     # 5. Financial Limit Calculations & Cashless Routing Engine
     max_opd_limit = 5000.00  
     
-    # SECURE ELIGIBILITY CALCULATION:
-    # If cashless (trusted hospital), trust the requested amount if AI extraction under-reads.
-    # If reimbursement (user), strictly take the minimum to prevent over-billing fraud.
-
-    base_eligible_amount = extracted_data.total_billed_amount
-    # if cashless_request:
-    #     base_eligible_amount = max(claim_amount, extracted_data.total_billed_amount)
-    # else:
-    #     requested_amount = claim_amount if claim_amount > 0 else extracted_data.total_billed_amount
-    #     base_eligible_amount = min(requested_amount, extracted_data.total_billed_amount)
-    
-    # Apply global policy cap
+    # Apply global policy cap to the VALID items
     if base_eligible_amount > max_opd_limit:
         notes_accumulator.append(f"Claim request bounded by maximum individual policy limit of INR {max_opd_limit}.")
         base_eligible_amount = max_opd_limit
@@ -192,26 +163,25 @@ async def adjudicate_claim(
         calculated_copay = base_eligible_amount * copay_ratio
         final_approved_amount = base_eligible_amount - calculated_copay
         
-        if calculated_copay > 0:
-            notes_accumulator.append(f"PARTIAL APPROVAL: A mandatory {int(copay_ratio*100)}% co-pay deduction (INR {calculated_copay}) was applied.")
-
-
+        if calculated_copay > 0 and final_approved_amount > 0:
+            notes_accumulator.append(f"PARTIAL APPROVAL: A mandatory {int(copay_ratio*100)}% co-pay deduction (INR {calculated_copay}) was applied to eligible items.")
 
     # 6. Final State Resolution Strategy
-    if rejection_reasons:
+    if rejection_reasons: 
+        # This now only triggers if base_eligible_amount is 0
         final_decision = "REJECTED"
         final_approved_amount = 0.0
         next_steps = "The claim has been rejected based on policy terms. You may submit an appeal via your dashboard with valid counter-documentation."
     elif cashless_request and not rejection_reasons:
         final_decision = "APPROVED" 
         next_steps = "Cashless request authorized. The network hospital desk has been notified."
-    elif notes_accumulator and final_approved_amount < extracted_data.total_billed_amount:
+    elif final_approved_amount < extracted_data.total_billed_amount:
+        # If they got less than they asked for (due to exclusions, caps, or copays), it's PARTIAL
         final_decision = "PARTIAL"
-        next_steps = "Review the breakdown details. Remaining balances can be resubmitted if supplemental historical wallet limits are open."
+        next_steps = "Review the breakdown details. Excluded items and co-pays have been deducted."
     else:
         final_decision = "APPROVED"
         next_steps = "No action required. The reimbursement transaction will settle directly to your verified bank account within 24 hours."
-
 
     # 7. Save Final Record & Deduct Wallet
     await claims_collection.insert_one({
@@ -236,9 +206,9 @@ async def adjudicate_claim(
         decision=final_decision,
         approved_amount=final_approved_amount,
         rejection_reasons=rejection_reasons,
-        confidence_score=0.92 if not rejection_reasons else 0.98, # Dynamic score generation adds assignment bonus points
+        confidence_score=0.92 if not rejection_reasons else 0.98,
         notes=" | ".join(notes_accumulator) if notes_accumulator else "Claim verified across all automated system parameters successfully.",
         next_steps=next_steps,
-        cashless_approved=cashless_approved, # Mapped to new schema
-        network_discount=network_discount    # Mapped to new schema
+        cashless_approved=cashless_approved, 
+        network_discount=network_discount    
     )

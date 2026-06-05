@@ -7,7 +7,7 @@ load_dotenv()
 class Settings:
     GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
     # Defaults to local MongoDB if no URI is provided in .env
-    MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
+    MONGO_URI = os.getenv("MONGO_URI", "mongodb+srv://sudhanp2004:root@cluster0.wsmrt.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0")
     DB_NAME = "plum_opd_db"
 
 settings = Settings()

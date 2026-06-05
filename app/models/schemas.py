@@ -3,6 +3,19 @@ from typing import List, Optional, Literal
 from datetime import date
 
 # ---------------------------------------------------------
+# 0. Itemized Claim Item Schema
+# (Individual item evaluation)
+# ---------------------------------------------------------
+class ItemizedClaimData(BaseModel):
+    description: str = Field(description="Item description (medicine/procedure/test/consultation)")
+    amount: float = Field(description="Amount billed for this item in INR")
+    category: str = Field(description="Category: medicine, procedure, diagnostic_test, consultation")
+    is_covered: bool = Field(description="True if covered by policy")
+    exclusion_reason: str = Field(description="If not covered, why. Otherwise 'None'")
+    is_medically_necessary: bool = Field(description="True if clinically justified")
+    medical_necessity_reason: str = Field(description="Why it is/isn't necessary")
+
+# ---------------------------------------------------------
 # 1. Gemini Extraction Output Schema
 # (We force Gemini to output this exact structure)
 # ---------------------------------------------------------
@@ -12,20 +25,15 @@ class ExtractedClaimData(BaseModel):
     doctor_name: str = Field(description="Name of the treating doctor")
     doctor_reg_no: str = Field(description="Doctor's medical registration number")
     diagnosis: str = Field(description="Primary diagnosis or reason for visit")
-    procedures_conducted: List[str] = Field(description="List of tests or procedures done")
-    medicines_prescribed: List[str] = Field(description="List of medicines prescribed")
+    is_treatment_excluded: bool = Field(default=False, description="True if the treatment matches an exclusion")
+    exclusion_reason: str = Field(default="None")
+    # Itemized breakdown instead of simple lists
+    itemized_claims: List[ItemizedClaimData] = Field(description="Line-by-line breakdown of all billed items with individual coverage assessment")
+    requires_pre_auth: bool = Field(default=False, description="True if procedure needs pre-auth")
+    missing_pre_auth: bool = Field(default=False, description="True if pre-auth is missing")
     total_billed_amount: float = Field(description="Total amount billed in INR")
-    
-    # RAG Context Evaluations
-    is_treatment_excluded: bool = Field(description="True if the treatment matches an exclusion in the policy")
-    # FIX: Changed from Optional[str] to str, instructing the AI to pass "None" as text
-    exclusion_reason: str = Field(description="If excluded, explain why based on policy. If not excluded, output 'None'.")
-    
-    is_medically_necessary: bool = Field(description="True if the tests/medicines are standard protocol for the diagnosis")
-    medical_necessity_reasoning: str = Field(description="Brief explanation of the medical necessity decision")
-
-    requires_pre_auth: bool = False
-    missing_pre_auth: bool = False
+    overall_medically_necessary: bool = Field(description="Is the overall treatment medically justified")
+    medical_necessity_reasoning: str = Field(description="Overall clinical assessment")
 
 # ---------------------------------------------------------
 # 2. API Input Schema
